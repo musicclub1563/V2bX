@@ -91,14 +91,6 @@ v*:
             build linux    ppc64le ""                linux-ppc64le
             build linux    riscv64 ""                linux-riscv64
             build linux    s390x ""                  linux-s390x
-            build darwin   amd64 ""                  macos-64
-            build darwin   arm64 ""                  macos-arm64-v8a
-            build windows  amd64 ""                  windows-64
-            build windows  386   ""                  windows-32
-            build freebsd  amd64 ""                  freebsd-64
-            build freebsd  386   ""                  freebsd-32
-            build freebsd  arm64 ""                  freebsd-arm64-v8a
-            build android  arm64 ""                  android-arm64-v8a
         - name: create release
           type: git:release
           options:
