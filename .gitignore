@@ -16,3 +16,8 @@ output/*
 .idea/*
 newV2bX.sh
 quic_singbox.sh
+
+# 测试运行产生的证书/密钥文件
+node/*.key
+node/*.pem
+node/cert/
