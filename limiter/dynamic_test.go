@@ -126,3 +126,32 @@ func TestSyncMapZeroValueSafe(t *testing.T) {
 		t.Fatal("unexpected reject")
 	}
 }
+
+// TestUserLimitInfoConcurrentAccess reproduces the race between the
+// speed-checker goroutine (UpdateDynamicSpeedLimit/CheckLimit) and the
+// per-connection hooks (SetOverLimit/ClearOverLimitOnce). It must pass under
+// `go test -race`.
+func TestUserLimitInfoConcurrentAccess(t *testing.T) {
+	u := &UserLimitInfo{UID: 9, SpeedLimit: 10}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < 1000; j++ {
+				switch i % 4 {
+				case 0:
+					u.setDynamicSpeedLimit(2, time.Now().Add(time.Hour))
+				case 1:
+					u.effectiveLimit(time.Now())
+				case 2:
+					u.SetOverLimit(true)
+					u.ClearOverLimitOnce()
+				case 3:
+					u.IsOverLimit()
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+}

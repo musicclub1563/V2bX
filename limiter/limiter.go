@@ -33,12 +33,61 @@ type Limiter struct {
 }
 
 type UserLimitInfo struct {
+	mu                sync.RWMutex
 	UID               int
 	SpeedLimit        int
 	DeviceLimit       int
 	DynamicSpeedLimit int
 	ExpireTime        int64
 	OverLimit         bool
+}
+
+// The speed-checker and the per-connection hooks run in different goroutines,
+// so every field of UserLimitInfo is read/written through these locked helpers.
+func (u *UserLimitInfo) setDynamicSpeedLimit(limit int, expire time.Time) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.DynamicSpeedLimit = limit
+	u.ExpireTime = expire.Unix()
+}
+
+// effectiveLimit clears an expired dynamic limit and returns the rate that
+// should take over. The read + clear happen under one lock so concurrent
+// CheckLimit calls cannot both act on stale values.
+func (u *UserLimitInfo) effectiveLimit(now time.Time) (uid, device, rate int) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	uid, device = u.UID, u.DeviceLimit
+	if u.ExpireTime != 0 && u.ExpireTime <= now.Unix() {
+		u.DynamicSpeedLimit = 0
+		u.ExpireTime = 0
+		return uid, device, u.SpeedLimit
+	}
+	return uid, device, determineSpeedLimit(u.SpeedLimit, u.DynamicSpeedLimit)
+}
+
+func (u *UserLimitInfo) IsOverLimit() bool {
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	return u.OverLimit
+}
+
+func (u *UserLimitInfo) SetOverLimit(over bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.OverLimit = over
+}
+
+// ClearOverLimitOnce consumes a pending "over limit" flag. The hook uses it to
+// skip one accounting cycle after a rejected connection.
+func (u *UserLimitInfo) ClearOverLimitOnce() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.OverLimit {
+		u.OverLimit = false
+		return true
+	}
+	return false
 }
 
 // speedBucket caches a token bucket together with the rate (in Mbit/s) it was
@@ -125,8 +174,7 @@ func (l *Limiter) UpdateUser(tag string, added []panel.UserInfo, deleted []panel
 func (l *Limiter) UpdateDynamicSpeedLimit(tag, uuid string, limit int, expire time.Time) error {
 	if v, ok := l.UserLimitInfo.Load(format.UserTag(tag, uuid)); ok {
 		info := v.(*UserLimitInfo)
-		info.DynamicSpeedLimit = limit
-		info.ExpireTime = expire.Unix()
+		info.setDynamicSpeedLimit(limit, expire)
 	} else {
 		return errors.New("not found")
 	}
@@ -144,17 +192,9 @@ func (l *Limiter) CheckLimit(taguuid string, ip string, isTcp bool, noSSUDP bool
 	var uid int
 	if v, ok := l.UserLimitInfo.Load(taguuid); ok {
 		u := v.(*UserLimitInfo)
-		deviceLimit = u.DeviceLimit
-		uid = u.UID
-		if u.ExpireTime != 0 && u.ExpireTime <= time.Now().Unix() {
-			// Dynamic limit expired: restore the user's static limit (if any)
-			// instead of dropping the user, otherwise all new connections are rejected.
-			u.DynamicSpeedLimit = 0
-			u.ExpireTime = 0
-			userLimit = u.SpeedLimit
-		} else {
-			userLimit = determineSpeedLimit(u.SpeedLimit, u.DynamicSpeedLimit)
-		}
+		// An expired dynamic limit restores the static limit instead of
+		// dropping the user; the clear + read happen under one lock.
+		uid, deviceLimit, userLimit = u.effectiveLimit(time.Now())
 	} else {
 		return nil, true
 	}

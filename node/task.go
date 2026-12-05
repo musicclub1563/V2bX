@@ -10,15 +10,25 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
+// taskInterval returns a safe period for a panel-provided interval. A zero or
+// negative value would make task.Task spin on time.After(0) and burn CPU, so
+// fall back to a sane default instead.
+func taskInterval(d time.Duration) time.Duration {
+	if d <= 0 {
+		return 30 * time.Second
+	}
+	return d
+}
+
 func (c *Controller) startTasks(node *panel.NodeInfo) {
 	// fetch node info task
 	c.nodeInfoMonitorPeriodic = &task.Task{
-		Interval: node.PullInterval,
+		Interval: taskInterval(node.PullInterval),
 		Execute:  c.nodeInfoMonitor,
 	}
 	// fetch user list task
 	c.userReportPeriodic = &task.Task{
-		Interval: node.PushInterval,
+		Interval: taskInterval(node.PushInterval),
 		Execute:  c.reportUserTrafficTask,
 	}
 	log.WithField("tag", c.tag).Info("Start monitor node status")
@@ -40,15 +50,23 @@ func (c *Controller) startTasks(node *panel.NodeInfo) {
 		}
 	}
 	if c.LimitConfig.EnableDynamicSpeedLimit && c.LimitConfig.DynamicSpeedLimitConfig != nil {
-		c.trafficMu.Lock()
-		c.traffic = make(map[string]int64)
-		c.trafficMu.Unlock()
-		c.dynamicSpeedLimitPeriodic = &task.Task{
-			Interval: time.Duration(c.LimitConfig.DynamicSpeedLimitConfig.Periodic) * time.Second,
-			Execute:  c.SpeedChecker,
+		cfg := c.LimitConfig.DynamicSpeedLimitConfig
+		// A zero/negative period would make time.After(0) spin the CPU, and an
+		// expired-immediately or zero limit can never take effect. Validate once
+		// here so a bad config is skipped instead of silently misbehaving.
+		if cfg.Periodic <= 0 || cfg.Traffic <= 0 || cfg.SpeedLimit <= 0 || cfg.ExpireTime <= 0 {
+			log.WithField("tag", c.tag).Warn("Invalid dynamic speed limit config, disabled")
+		} else {
+			c.trafficMu.Lock()
+			c.traffic = make(map[string]int64)
+			c.trafficMu.Unlock()
+			c.dynamicSpeedLimitPeriodic = &task.Task{
+				Interval: time.Duration(cfg.Periodic) * time.Second,
+				Execute:  c.SpeedChecker,
+			}
+			log.Printf("[%s: %d] Start dynamic speed limit", c.apiClient.NodeType, c.apiClient.NodeId)
+			_ = c.dynamicSpeedLimitPeriodic.Start(false)
 		}
-		log.Printf("[%s: %d] Start dynamic speed limit", c.apiClient.NodeType, c.apiClient.NodeId)
-		_ = c.dynamicSpeedLimitPeriodic.Start(false)
 	}
 }
 
@@ -156,15 +174,13 @@ func (c *Controller) nodeInfoMonitor() (err error) {
 			return nil
 		}
 		// Check interval
-		if c.nodeInfoMonitorPeriodic.Interval != newN.PullInterval &&
-			newN.PullInterval != 0 {
-			c.nodeInfoMonitorPeriodic.Interval = newN.PullInterval
+		if pull := taskInterval(newN.PullInterval); c.nodeInfoMonitorPeriodic.Interval != pull {
+			c.nodeInfoMonitorPeriodic.Interval = pull
 			c.nodeInfoMonitorPeriodic.Close()
 			_ = c.nodeInfoMonitorPeriodic.Start(false)
 		}
-		if c.userReportPeriodic.Interval != newN.PushInterval &&
-			newN.PushInterval != 0 {
-			c.userReportPeriodic.Interval = newN.PullInterval
+		if push := taskInterval(newN.PushInterval); c.userReportPeriodic.Interval != push {
+			c.userReportPeriodic.Interval = push
 			c.userReportPeriodic.Close()
 			_ = c.userReportPeriodic.Start(false)
 		}
@@ -236,7 +252,7 @@ func (c *Controller) nodeInfoMonitor() (err error) {
 
 func (c *Controller) SpeedChecker() error {
 	cfg := c.LimitConfig.DynamicSpeedLimitConfig
-	if cfg == nil || cfg.Traffic <= 0 {
+	if cfg == nil || cfg.Traffic <= 0 || cfg.SpeedLimit <= 0 || cfg.ExpireTime <= 0 {
 		return nil
 	}
 	c.trafficMu.Lock()
