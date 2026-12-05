@@ -35,12 +35,13 @@ A V2board node server based on multi core, modified from XrayR.
 | 连接数限制     | √     | √      | √           | √         |
 | 跨节点IP数限制  |√      |√       |√            |√          |
 | 按照用户限速    | √     | √      | √           | √         |
-| 动态限速(未测试) | √     | √      | √           | √         |
+| 动态限速 | √     | √      | √           | √         |
 
 ## TODO
 
-- [ ] 重新实现动态限速
-- [ ] 完善使用文档
+- [x] 重新实现动态限速
+- [x] 完善使用文档（见下方「动态限速」与「CNB 构建与发布」）
+- [ ] 升级 Hysteria2 到 v2.14+（ACL 引擎 API 变更，待适配）
 
 ## 软件安装
 
@@ -63,6 +64,50 @@ GOEXPERIMENT=jsonv2 go build -v -o build_assets/V2bX -tags "sing xray hysteria2 
 ## 配置文件及详细使用教程
 
 [详细使用教程](https://v2bx.v-50.me/)
+
+## 动态限速
+
+动态限速可以在用户短时间内流量超过阈值时，临时降低其限速一段时间，到期后自动恢复。
+在对应节点的 `LimitConfig` 中开启：
+
+```json
+{
+  "LimitConfig": {
+    "EnableDynamicSpeedLimit": true,
+    "DynamicSpeedLimitConfig": {
+      "Periodic": 60,
+      "Traffic": 1073741824,
+      "SpeedLimit": 10,
+      "ExpireTime": 30
+    }
+  }
+}
+```
+
+- `Periodic`：检查周期，单位秒。每个周期把上一周期累计的流量与阈值比较。
+- `Traffic`：触发阈值，单位字节。上例中 1 GiB 超过即触发。
+- `SpeedLimit`：触发后施加的限速，单位 Mbit/s；与节点/用户静态限速取其中较小值。
+- `ExpireTime`：限速持续时间，单位分钟，到期自动恢复原限速。
+
+说明：动态限速是在上报用户流量时累计的，因此生效延迟取决于节点的流量上报周期与 `Periodic`。
+关闭 `EnableDynamicSpeedLimit` 后不会累计流量，也不会启动检查任务。
+
+## CNB 构建与发布
+
+仓库的 `.cnb.yml` 已把构建、测试与发布搬到本地 CNB 云原生构建：
+
+- `main` 分支的 push 与 PR：自动执行 gofmt → vet → build → test。
+- 推送 `v*` 标签：执行检查后，交叉编译各平台产物并打成 zip（含校验和），
+  自动创建 Release 并上传附件，同时构建 amd64/arm64 多架构 Docker 镜像推送到 CNB 制品库。
+  镜像地址：`docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}`，标签为版本号与 `latest`。
+
+本地构建命令：
+
+```bash
+GOEXPERIMENT=jsonv2 go build -v -o build_assets/V2bX \
+  -tags "sing xray hysteria2 with_quic with_grpc with_utls with_wireguard with_acme with_gvisor http2legacy" \
+  -trimpath .
+```
 
 ## 免责声明
 

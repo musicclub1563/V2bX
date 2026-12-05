@@ -29,6 +29,16 @@
       "ListenIP": "0.0.0.0",
       "SendIP": "0.0.0.0",
       "DeviceOnlineMinTraffic": 200,
+      "LimitConfig": {
+        "EnableDynamicSpeedLimit": false,
+        "SpeedLimit": 0,
+        "DynamicSpeedLimitConfig": {
+          "Periodic": 60,
+          "Traffic": 1073741824,
+          "SpeedLimit": 10,
+          "ExpireTime": 30
+        }
+      },
       "MinReportTraffic": 0,
       "TCPFastOpen": false,
       "SniffEnabled": true,

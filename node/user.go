@@ -10,6 +10,21 @@ import (
 func (c *Controller) reportUserTrafficTask() (err error) {
 	userTraffic, _ := c.server.GetUserTrafficSlice(c.tag, true)
 	if len(userTraffic) > 0 {
+		// Accumulate per-user traffic for the dynamic speed limiter, keyed by
+		// UUID (as used by SpeedChecker and the limiter).
+		if c.LimitConfig.EnableDynamicSpeedLimit {
+			uuidByUID := c.uuidByUID()
+			c.trafficMu.Lock()
+			if c.traffic == nil {
+				c.traffic = make(map[string]int64)
+			}
+			for _, t := range userTraffic {
+				if uuid, ok := uuidByUID[t.UID]; ok {
+					c.traffic[uuid] += t.Upload + t.Download
+				}
+			}
+			c.trafficMu.Unlock()
+		}
 		err = c.apiClient.ReportUserTraffic(userTraffic)
 		if err != nil {
 			log.WithFields(log.Fields{
@@ -80,4 +95,13 @@ func compareUserList(old, new []panel.UserInfo) (deleted, added []panel.UserInfo
 	}
 
 	return deleted, added
+}
+
+// uuidByUID builds a UID -> UUID map from the current user list.
+func (c *Controller) uuidByUID() map[int]string {
+	m := make(map[int]string, len(c.userList))
+	for _, u := range c.userList {
+		m[u.Id] = u.Uuid
+	}
+	return m
 }
