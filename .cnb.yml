@@ -1,0 +1,25 @@
+# CNB 云原生构建：把原 GitHub Actions 的构建/测试流程搬到 CNB。
+# 事件与代码版本选择见 https://docs.cnb.cool/zh/build/trigger-rule.md
+# pull_request 使用预合并后的代码；push 使用当前分支最新提交。
+main:
+  push:
+    - &go_check
+      name: build-and-test
+      docker:
+        image: golang:1.27.4-alpine
+      env:
+        CGO_ENABLED: "0"
+        GOEXPERIMENT: jsonv2
+        BUILD_TAGS: "sing xray hysteria2 with_quic with_grpc with_utls with_wireguard with_acme with_gvisor http2legacy"
+      stages:
+        - name: gofmt
+          script: |
+            test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+        - name: vet
+          script: go vet -tags "$BUILD_TAGS" ./...
+        - name: build
+          script: go build -v -o build_assets/V2bX -tags "$BUILD_TAGS" -trimpath .
+        - name: test
+          script: go test -count=1 -timeout 120s -tags "$BUILD_TAGS" ./...
+  pull_request:
+    - *go_check
