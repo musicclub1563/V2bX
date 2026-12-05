@@ -29,13 +29,20 @@ func init() {
 	}
 }
 
+// These tests call the real ACME/DNS APIs with placeholder credentials.
+// Run them manually with real credentials; do not run them in CI.
 func TestLego_CreateCertByDns(t *testing.T) {
-	err := l.CreateCert()
-	if err != nil {
+	if os.Getenv("V2BX_ACME_INTEGRATION") == "" {
+		t.Skip("set V2BX_ACME_INTEGRATION=1 and configure real DNS credentials to run")
+	}
+	if err := l.CreateCert(); err != nil {
 		t.Error(err)
 	}
 }
 
 func TestLego_RenewCert(t *testing.T) {
+	if os.Getenv("V2BX_ACME_INTEGRATION") == "" {
+		t.Skip("set V2BX_ACME_INTEGRATION=1 and configure real DNS credentials to run")
+	}
 	log.Println(l.RenewCert())
 }
