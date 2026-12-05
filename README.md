@@ -41,7 +41,7 @@ A V2board node server based on multi core, modified from XrayR.
 
 - [x] 重新实现动态限速
 - [x] 完善使用文档（见下方「动态限速」与「CNB 构建与发布」）
-- [ ] 升级 Hysteria2 到 v2.14+（ACL 引擎 API 变更，待适配）
+- [x] 升级 Hysteria2 到 v2.14（已适配 ACL 引擎新 API：`acl.TranslateText` + `NewACLEngine`）
 
 ## 软件安装
 

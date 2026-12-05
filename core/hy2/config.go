@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/apernet/hysteria/extras/v2/masq"
 	"github.com/apernet/hysteria/extras/v2/obfs"
 	"github.com/apernet/hysteria/extras/v2/outbounds"
+	"github.com/apernet/hysteria/extras/v2/outbounds/acl"
 	"github.com/apernet/hysteria/extras/v2/sniff"
 	eUtils "github.com/apernet/hysteria/extras/v2/utils"
 	"go.uber.org/zap"
@@ -233,21 +235,36 @@ func (n *Hysteria2node) getOutboundConfig(c *serverConfig) (server.Outbound, err
 		Logger:          n.Logger,
 	}
 
-	if c.ACL.File != "" {
-		hasACL = true
-		acl, err := outbounds.NewACLEngineFromFile(c.ACL.File, obs, gLoader)
+	// Hysteria v2.14 replaced NewACLEngineFromFile/FromString with a single
+	// NewACLEngine that takes translated rules. TranslateText keeps compatibility
+	// with the legacy text ACL syntax used by both acl.file and acl.inline.
+	buildACLEngine := func(text, source string) (outbounds.PluggableOutbound, error) {
+		rules, err := acl.TranslateText(text, source)
 		if err != nil {
 			return nil, err
 		}
-		uOb = acl
+		return outbounds.NewACLEngine(rules, obs, gLoader)
+	}
+
+	if c.ACL.File != "" {
+		hasACL = true
+		bs, err := os.ReadFile(c.ACL.File)
+		if err != nil {
+			return nil, err
+		}
+		aclEngine, err := buildACLEngine(string(bs), c.ACL.File)
+		if err != nil {
+			return nil, err
+		}
+		uOb = aclEngine
 	} else if len(c.ACL.Inline) > 0 {
 		n.Logger.Debug("found ACL Inline:", zap.Strings("Inline", c.ACL.Inline))
 		hasACL = true
-		acl, err := outbounds.NewACLEngineFromString(strings.Join(c.ACL.Inline, "\n"), obs, gLoader)
+		aclEngine, err := buildACLEngine(strings.Join(c.ACL.Inline, "\n"), "acl.inline")
 		if err != nil {
 			return nil, err
 		}
-		uOb = acl
+		uOb = aclEngine
 	} else {
 		// No ACL, use the first outbound
 		uOb = obs[0].Outbound
