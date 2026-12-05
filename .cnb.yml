@@ -1,25 +1,114 @@
-# CNB 云原生构建：把原 GitHub Actions 的构建/测试流程搬到 CNB。
+# CNB 云原生构建：构建/测试、发布 Release 产物、推送 Docker 镜像。
 # 事件与代码版本选择见 https://docs.cnb.cool/zh/build/trigger-rule.md
-# pull_request 使用预合并后的代码；push 使用当前分支最新提交。
+# 语法见 https://docs.cnb.cool/zh/build/grammar.md
+
+# gofmt / vet / build / test 检查，main 的 push 与 PR 共用。
+.go_check: &go_check
+  docker:
+    image: golang:1.27.4-alpine
+  env:
+    CGO_ENABLED: "0"
+    GOEXPERIMENT: jsonv2
+    BUILD_TAGS: "sing xray hysteria2 with_quic with_grpc with_utls with_wireguard with_acme with_gvisor http2legacy"
+  stages:
+    - name: gofmt
+      script: |
+        test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+    - name: vet
+      script: go vet -tags "$BUILD_TAGS" ./...
+    - name: build
+      script: go build -v -o build_assets/V2bX -tags "$BUILD_TAGS" -trimpath .
+    - name: test
+      script: go test -count=1 -timeout 120s -tags "$BUILD_TAGS" ./...
+
+# 构建并推送 Docker 镜像到 CNB 制品库（amd64 + arm64 多架构）。
+# IMAGE_TAG 由使用方通过 env 指定：main push 为 latest，tag_push 为版本号。
+.docker_push: &docker_push
+  services:
+    - docker
+  stages:
+    - name: docker build and push
+      script: |
+        set -e
+        IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
+        docker buildx build --platform linux/amd64,linux/arm64 \
+          -t "${IMAGE}:${IMAGE_TAG}" -t "${IMAGE}:latest" --push .
+        echo "Pushed ${IMAGE}:${IMAGE_TAG}"
+
 main:
   push:
-    - &go_check
-      name: build-and-test
-      docker:
+    - *go_check
+  pull_request:
+    - *go_check
+
+# 推送 v* Tag：先跑检查（构建、测试），再交叉编译出包并发 Release，最后推镜像。
+v*:
+  tag_push:
+    - *go_check
+    - docker:
         image: golang:1.27.4-alpine
       env:
         CGO_ENABLED: "0"
         GOEXPERIMENT: jsonv2
         BUILD_TAGS: "sing xray hysteria2 with_quic with_grpc with_utls with_wireguard with_acme with_gvisor http2legacy"
+        VERSION: ${CNB_BRANCH}
       stages:
-        - name: gofmt
+        - name: install tools
+          script: apk add --no-cache zip openssl curl
+        - name: build all platforms
           script: |
-            test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
-        - name: vet
-          script: go vet -tags "$BUILD_TAGS" ./...
-        - name: build
-          script: go build -v -o build_assets/V2bX -tags "$BUILD_TAGS" -trimpath .
-        - name: test
-          script: go test -count=1 -timeout 120s -tags "$BUILD_TAGS" ./...
-  pull_request:
-    - *go_check
+            set -e
+            mkdir -p dist
+            cp README.md LICENSE example/*.json dist/
+            for i in geoip geosite; do
+              curl -fsSL "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/${i}.dat" -o "dist/${i}.dat"
+            done
+            build() {
+              os="$1"; arch="$2"; extra="$3"; name="$4"
+              echo "building $name (GOOS=$os GOARCH=$arch $extra)"
+              bin="V2bX"
+              if [ "$os" = "windows" ]; then bin="V2bX.exe"; fi
+              env GOOS="$os" GOARCH="$arch" $extra go build -v \
+                -o "$bin" -tags "$BUILD_TAGS" -trimpath \
+                -ldflags "-X 'github.com/InazumaV/V2bX/cmd.version=${VERSION}' -s -w -buildid=" .
+              zip -9qr "V2bX-${name}.zip" dist/ "$bin"
+              for method in md5 sha1 sha256 sha512; do
+                openssl dgst -$method "V2bX-${name}.zip" | sed 's/([^)]*)//g' >> "V2bX-${name}.zip.dgst"
+              done
+              rm -f "$bin"
+            }
+            build linux    amd64 ""                  linux-64
+            build linux    386   ""                  linux-32
+            build linux    arm64 ""                  linux-arm64-v8a
+            build linux    arm   "GOARM=7"           linux-arm32-v7a
+            build linux    arm   "GOARM=6"           linux-arm32-v6
+            build linux    arm   "GOARM=5"           linux-arm32-v5
+            build linux    mips  "GOMIPS=softfloat"  linux-mips32-softfloat
+            build linux    mipsle "GOMIPS=softfloat" linux-mips32le-softfloat
+            build linux    mips64 ""                 linux-mips64
+            build linux    mips64le ""               linux-mips64le
+            build linux    ppc64 ""                  linux-ppc64
+            build linux    ppc64le ""                linux-ppc64le
+            build linux    riscv64 ""                linux-riscv64
+            build linux    s390x ""                  linux-s390x
+            build darwin   amd64 ""                  macos-64
+            build darwin   arm64 ""                  macos-arm64-v8a
+            build windows  amd64 ""                  windows-64
+            build windows  386   ""                  windows-32
+            build freebsd  amd64 ""                  freebsd-64
+            build freebsd  386   ""                  freebsd-32
+            build freebsd  arm64 ""                  freebsd-arm64-v8a
+            build android  arm64 ""                  android-arm64-v8a
+        - name: create release
+          type: git:release
+          options:
+            latest: true
+        - name: upload release assets
+          image: cnbcool/attachments:latest
+          settings:
+            attachments:
+              - "./*.zip"
+              - "./*.zip.dgst"
+    - <<: *docker_push
+      env:
+        IMAGE_TAG: ${CNB_BRANCH}

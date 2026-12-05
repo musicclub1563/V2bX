@@ -28,7 +28,7 @@ type Limiter struct {
 	OldUserOnline *sync.Map      // Key: Ip, value: Uid
 	UUIDtoUID     map[string]int // Key: UUID, value: Uid
 	UserLimitInfo *sync.Map      // Key: TagUUID value: UserLimitInfo
-	SpeedLimiter  *sync.Map      // key: TagUUID, value: *ratelimit.Bucket
+	SpeedLimiter  *sync.Map      // key: TagUUID, value: *speedBucket
 	AliveList     map[int]int    // Key: Uid, value: alive_ip
 }
 
@@ -39,6 +39,13 @@ type UserLimitInfo struct {
 	DynamicSpeedLimit int
 	ExpireTime        int64
 	OverLimit         bool
+}
+
+// speedBucket caches a token bucket together with the rate (in Mbit/s) it was
+// built for, so a changed speed limit can replace the old bucket.
+type speedBucket struct {
+	rate   int
+	bucket *ratelimit.Bucket
 }
 
 func AddLimiter(tag string, l *conf.LimitConfig, users []panel.UserInfo, aliveList map[int]int) *Limiter {
@@ -66,6 +73,9 @@ func AddLimiter(tag string, l *conf.LimitConfig, users []panel.UserInfo, aliveLi
 	}
 	info.UUIDtoUID = uuidmap
 	limitLock.Lock()
+	if limiter == nil {
+		limiter = map[string]*Limiter{}
+	}
 	limiter[tag] = info
 	limitLock.Unlock()
 	return info
@@ -136,14 +146,12 @@ func (l *Limiter) CheckLimit(taguuid string, ip string, isTcp bool, noSSUDP bool
 		u := v.(*UserLimitInfo)
 		deviceLimit = u.DeviceLimit
 		uid = u.UID
-		if u.ExpireTime < time.Now().Unix() && u.ExpireTime != 0 {
-			if u.SpeedLimit != 0 {
-				userLimit = u.SpeedLimit
-				u.DynamicSpeedLimit = 0
-				u.ExpireTime = 0
-			} else {
-				l.UserLimitInfo.Delete(taguuid)
-			}
+		if u.ExpireTime != 0 && u.ExpireTime <= time.Now().Unix() {
+			// Dynamic limit expired: restore the user's static limit (if any)
+			// instead of dropping the user, otherwise all new connections are rejected.
+			u.DynamicSpeedLimit = 0
+			u.ExpireTime = 0
+			userLimit = u.SpeedLimit
 		} else {
 			userLimit = determineSpeedLimit(u.SpeedLimit, u.DynamicSpeedLimit)
 		}
@@ -185,18 +193,26 @@ func (l *Limiter) CheckLimit(taguuid string, ip string, isTcp bool, noSSUDP bool
 		}
 	}
 
-	limit := int64(determineSpeedLimit(nodeLimit, userLimit)) * 1000000 / 8 // If you need the Speed limit
-	if limit > 0 {
-		Bucket = ratelimit.NewBucketWithQuantum(time.Second, limit, limit) // Byte/s
-		if v, ok := l.SpeedLimiter.LoadOrStore(taguuid, Bucket); ok {
-			return v.(*ratelimit.Bucket), false
-		} else {
-			l.SpeedLimiter.Store(taguuid, Bucket)
-			return Bucket, false
-		}
-	} else {
+	// Effective rate in Mbit/s. The smallest non-zero of node limit and user
+	// limit wins; dynamic speed limits are already folded into userLimit above.
+	rate := determineSpeedLimit(nodeLimit, userLimit)
+	if rate <= 0 {
+		l.SpeedLimiter.Delete(taguuid)
 		return nil, false
 	}
+
+	// Reuse the cached bucket only while the effective rate is unchanged.
+	// Otherwise a dynamic (or restored) speed limit would keep using the old bucket.
+	limit := int64(rate) * 1000000 / 8 // Byte/s
+	if v, ok := l.SpeedLimiter.Load(taguuid); ok {
+		sb := v.(*speedBucket)
+		if sb.rate == rate {
+			return sb.bucket, false
+		}
+	}
+	Bucket = ratelimit.NewBucketWithQuantum(time.Second, limit, limit)
+	l.SpeedLimiter.Store(taguuid, &speedBucket{rate: rate, bucket: Bucket})
+	return Bucket, false
 }
 
 func (l *Limiter) GetOnlineDevice() (*[]panel.OnlineUser, error) {
