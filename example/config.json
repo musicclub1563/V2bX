@@ -39,9 +39,9 @@
           "ExpireTime": 30
         }
       },
-      "MinReportTraffic": 0,
-      "TCPFastOpen": false,
-      "SniffEnabled": true,
+      "ReportMinTraffic": 0,
+      "EnableTFO": false,
+      "EnableSniff": true,
       "CertConfig": {
         "CertMode": "self",
         "RejectUnknownSni": false,

@@ -5,7 +5,7 @@
 # gofmt / vet / build / test 检查，main 的 push 与 PR 共用。
 .go_check: &go_check
   docker:
-    image: golang:1.27.4-alpine
+    image: golang:1.27.5-alpine
   env:
     CGO_ENABLED: "0"
     GOEXPERIMENT: jsonv2
@@ -46,7 +46,7 @@ v*:
   tag_push:
     - *go_check
     - docker:
-        image: golang:1.27.4-alpine
+        image: golang:1.27.5-alpine
       env:
         CGO_ENABLED: "0"
         GOEXPERIMENT: jsonv2
